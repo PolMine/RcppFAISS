@@ -1,0 +1,201 @@
+#!/bin/sh
+#
+# configure script for RcppFAISS
+#
+# Locates an installation of the FAISS library and writes src/Makevars.
+# Locations are tried in this order:
+#
+#   1. environment variables FAISS_CPPFLAGS and FAISS_LIBS (used verbatim)
+#   2. environment variable FAISS_HOME (with subdirectories include/ and lib/)
+#   3. pkg-config (module 'faiss')
+#   4. Homebrew ('brew --prefix faiss')
+#   5. environment variable CONDA_PREFIX
+#   6. /usr/local and /usr
+#
+# OpenMP: FAISS uses OpenMP for parallelization. To control the number of
+# threads from R, the package needs to link the same OpenMP runtime. On
+# macOS, libomp from Homebrew is used if available (or LIBOMP_HOME).
+
+: ${R_HOME=`R RHOME`}
+if test -z "${R_HOME}"; then
+  echo "could not determine R_HOME" >&2
+  exit 1
+fi
+
+# the default C++ compiler and standard of R (C++17 or later is required)
+CXX=`"${R_HOME}/bin/R" CMD config CXX`
+CXXSTD=""
+CXXFLAGS=`"${R_HOME}/bin/R" CMD config CXXFLAGS`
+CPPFLAGS=`"${R_HOME}/bin/R" CMD config CPPFLAGS`
+LDFLAGS=`"${R_HOME}/bin/R" CMD config LDFLAGS`
+OPENMP_CXXFLAGS=`"${R_HOME}/bin/R" CMD config SHLIB_OPENMP_CXXFLAGS`
+
+UNAME=`uname -s`
+
+echo "configure log for RcppFAISS" > config.log
+
+# Try to compile and link a test program.
+# $1: program source, $2: cppflags, $3: libs
+try_link () {
+  printf '%s\n' "$1" > conftest.cpp
+  echo "${CXX} ${CXXSTD} ${CXXFLAGS} ${CPPFLAGS} $2 conftest.cpp -o conftest ${LDFLAGS} $3" >> config.log
+  ${CXX} ${CXXSTD} ${CXXFLAGS} ${CPPFLAGS} $2 conftest.cpp -o conftest ${LDFLAGS} $3 >> config.log 2>&1
+  status=$?
+  rm -rf conftest.cpp conftest conftest.dSYM
+  return $status
+}
+
+FAISS_TEST='#include <faiss/IndexFlat.h>
+#include <faiss/impl/IDSelector.h>
+int main() { faiss::IndexFlatIP idx(4); return idx.d == 4 ? 0 : 1; }'
+
+rpath_flag () {
+  if test "${UNAME}" = "Darwin"; then
+    echo ""
+  else
+    echo "-Wl,-rpath,$1"
+  fi
+}
+
+FOUND=""
+
+# 1. explicit flags
+if test -n "${FAISS_CPPFLAGS}" || test -n "${FAISS_LIBS}"; then
+  echo "using FAISS_CPPFLAGS and FAISS_LIBS from environment"
+  test -z "${FAISS_LIBS}" && FAISS_LIBS="-lfaiss"
+  if try_link "${FAISS_TEST}" "${FAISS_CPPFLAGS}" "${FAISS_LIBS}"; then FOUND="env"; fi
+fi
+
+# 2. FAISS_HOME
+if test -z "${FOUND}" && test -n "${FAISS_HOME}"; then
+  echo "trying FAISS_HOME=${FAISS_HOME}"
+  CPP="-I${FAISS_HOME}/include"
+  LIBS="-L${FAISS_HOME}/lib `rpath_flag ${FAISS_HOME}/lib` -lfaiss"
+  if try_link "${FAISS_TEST}" "${CPP}" "${LIBS}"; then
+    FOUND="FAISS_HOME"; FAISS_CPPFLAGS="${CPP}"; FAISS_LIBS="${LIBS}"
+  fi
+fi
+
+# 3. pkg-config
+if test -z "${FOUND}" && pkg-config --exists faiss 2>/dev/null; then
+  echo "trying pkg-config"
+  CPP=`pkg-config --cflags faiss`
+  LIBS=`pkg-config --libs faiss`
+  if try_link "${FAISS_TEST}" "${CPP}" "${LIBS}"; then
+    FOUND="pkg-config"; FAISS_CPPFLAGS="${CPP}"; FAISS_LIBS="${LIBS}"
+  fi
+fi
+
+# 4.-6. prefixes
+if test -z "${FOUND}"; then
+  PREFIXES=""
+  if command -v brew > /dev/null 2>&1; then
+    BREW_FAISS=`brew --prefix faiss 2>/dev/null`
+    test -n "${BREW_FAISS}" && test -d "${BREW_FAISS}/include/faiss" && PREFIXES="${BREW_FAISS}"
+  fi
+  test -n "${CONDA_PREFIX}" && PREFIXES="${PREFIXES} ${CONDA_PREFIX}"
+  PREFIXES="${PREFIXES} /usr/local /usr"
+  for prefix in ${PREFIXES}; do
+    if test -d "${prefix}/include/faiss"; then
+      echo "trying ${prefix}"
+      CPP="-I${prefix}/include"
+      if test "${prefix}" = "/usr"; then
+        LIBS="-lfaiss"
+      else
+        LIBS="-L${prefix}/lib `rpath_flag ${prefix}/lib` -lfaiss"
+      fi
+      if try_link "${FAISS_TEST}" "${CPP}" "${LIBS}"; then
+        FOUND="${prefix}"; FAISS_CPPFLAGS="${CPP}"; FAISS_LIBS="${LIBS}"
+        break
+      fi
+    fi
+  done
+fi
+
+if test -z "${FOUND}"; then
+  cat >&2 <<EOM
+------------------------------------------------------------------------
+RcppFAISS: The FAISS library could not be found.
+
+Install FAISS, e.g.
+  - macOS:  brew install faiss
+  - conda:  conda install -c conda-forge libfaiss
+  - or build from source: https://github.com/facebookresearch/faiss
+
+If FAISS is installed at a non-standard location, set FAISS_HOME to the
+installation prefix (with subdirectories include/ and lib/), or set
+FAISS_CPPFLAGS and FAISS_LIBS. See config.log for details.
+------------------------------------------------------------------------
+EOM
+  exit 1
+fi
+
+echo "FAISS found (${FOUND})"
+echo "  FAISS_CPPFLAGS: ${FAISS_CPPFLAGS}"
+echo "  FAISS_LIBS:     ${FAISS_LIBS}"
+
+# C++ standard: FAISS >= 1.16 uses C++20 features in its headers.
+VERSION_TEST='#include <faiss/Index.h>
+#if FAISS_VERSION_MAJOR < 1 || (FAISS_VERSION_MAJOR == 1 && FAISS_VERSION_MINOR < 16)
+#error "FAISS < 1.16"
+#endif
+int main() { return 0; }'
+if try_link "${VERSION_TEST}" "${FAISS_CPPFLAGS}" ""; then
+  CXX_STD=CXX20
+else
+  CXX_STD=CXX17
+fi
+echo "C++ standard: ${CXX_STD}"
+
+# OpenMP
+OMP_TEST='#include <omp.h>
+int main() { omp_set_num_threads(1); return omp_get_max_threads() == 1 ? 0 : 1; }'
+
+OMP_CPPFLAGS=""
+OMP_LIBS=""
+if test "${UNAME}" = "Darwin"; then
+  # Two OpenMP runtimes in one process abort the process. R for macOS ships
+  # its own libomp, and R's library directory precedes ours when linking, so
+  # '-lomp' may resolve to a runtime different from the one of libfaiss. We
+  # therefore link the libomp that libfaiss depends on, by its full path.
+  FAISS_DYLIB=""
+  for dir in `echo "${FAISS_LIBS}" | tr ' ' '\n' | sed -n 's/^-L//p'` /usr/local/lib; do
+    if test -f "${dir}/libfaiss.dylib"; then FAISS_DYLIB="${dir}/libfaiss.dylib"; break; fi
+  done
+  if test -n "${FAISS_DYLIB}"; then
+    OMP_DYLIB=`otool -L "${FAISS_DYLIB}" | awk '/libomp/ {print $1}' | head -n 1`
+    echo "libomp linked by ${FAISS_DYLIB}: ${OMP_DYLIB}" >> config.log
+    if test -n "${OMP_DYLIB}" && test -f "${OMP_DYLIB}"; then
+      OMP_INC="`dirname ${OMP_DYLIB}`/../include"
+      if test ! -f "${OMP_INC}/omp.h"; then
+        if test -z "${LIBOMP_HOME}" && command -v brew > /dev/null 2>&1; then
+          LIBOMP_HOME=`brew --prefix libomp 2>/dev/null`
+        fi
+        OMP_INC="${LIBOMP_HOME}/include"
+      fi
+      if test -f "${OMP_INC}/omp.h" && try_link "${OMP_TEST}" "-I${OMP_INC}" "${OMP_DYLIB}"; then
+        OMP_CPPFLAGS="-I${OMP_INC} -DRCPPFAISS_OPENMP"
+        OMP_LIBS="${OMP_DYLIB}"
+      fi
+    fi
+  fi
+elif test -n "${OPENMP_CXXFLAGS}" && try_link "${OMP_TEST}" "${OPENMP_CXXFLAGS}" "${OPENMP_CXXFLAGS}"; then
+  OMP_CPPFLAGS="${OPENMP_CXXFLAGS} -DRCPPFAISS_OPENMP"
+  OMP_LIBS="${OPENMP_CXXFLAGS}"
+fi
+
+if test -n "${OMP_LIBS}"; then
+  echo "OpenMP: yes (${OMP_LIBS})"
+else
+  echo "OpenMP: no (the number of threads cannot be set from R)"
+fi
+
+FAISS_CPPFLAGS="${FAISS_CPPFLAGS} ${OMP_CPPFLAGS}"
+FAISS_LIBS="${FAISS_LIBS} ${OMP_LIBS}"
+
+sed -e "s|@CXX_STD@|${CXX_STD}|" \
+    -e "s|@FAISS_CPPFLAGS@|${FAISS_CPPFLAGS}|" \
+    -e "s|@FAISS_LIBS@|${FAISS_LIBS}|" \
+    src/Makevars.in > src/Makevars
+
+exit 0

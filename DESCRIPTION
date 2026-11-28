@@ -1,0 +1,28 @@
+Package: RcppFAISS
+Type: Package
+Title: 'Rcpp' Bindings for 'FAISS'
+Version: 0.0.1
+Date: 2026-11-28
+Authors@R: c(
+  person("Andreas", "Blaette", role = c("aut", "cre"), email = "andreas.blaette@uni-due.de")
+  )
+Description: 'Rcpp' bindings for 'FAISS', a library for efficient similarity
+  search of dense vectors (<https://github.com/facebookresearch/faiss>). The
+  package exposes the functionality required for semantic search with
+  embeddings, such as creating, training, reading and writing indexes, adding
+  vectors with IDs, and k-nearest-neighbour search restricted to subsets of IDs.
+  The 'FAISS' library is not included: The package is compiled against an
+  installation of 'FAISS'.
+License: GPL-3
+Encoding: UTF-8
+NeedsCompilation: yes
+SystemRequirements: FAISS (>= 1.8.0) <https://github.com/facebookresearch/faiss>.
+  On macOS: 'brew install faiss'. Set the environment variable FAISS_HOME to
+  use an installation at a non-standard location.
+Imports: Rcpp (>= 1.0.10)
+LinkingTo: Rcpp
+Suggests: testthat (>= 3.0.0)
+Config/testthat/edition: 3
+URL: https://github.com/PolMine/RcppFAISS
+BugReports: https://github.com/PolMine/RcppFAISS/issues
+RoxygenNote: 8.0.0

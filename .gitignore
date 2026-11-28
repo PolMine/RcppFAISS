@@ -1,0 +1,9 @@
+.Rproj.user
+.Rhistory
+src/*.o
+src/*.so
+src/*.dll
+src/Makevars
+config.log
+*.Rcheck
+*.tar.gz
