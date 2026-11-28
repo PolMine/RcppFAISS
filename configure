@@ -8,13 +8,17 @@
 #   1. environment variables FAISS_CPPFLAGS and FAISS_LIBS (used verbatim)
 #   2. environment variable FAISS_HOME (with subdirectories include/ and lib/)
 #   3. pkg-config (module 'faiss')
-#   4. Homebrew ('brew --prefix faiss')
-#   5. environment variable CONDA_PREFIX
-#   6. /usr/local and /usr
+#   4. ~/.local/faiss (default prefix of tools/build-faiss-macos.sh)
+#   5. Homebrew ('brew --prefix faiss')
+#   6. environment variable CONDA_PREFIX
+#   7. /usr/local and /usr
 #
 # OpenMP: FAISS uses OpenMP for parallelization. To control the number of
 # threads from R, the package needs to link the same OpenMP runtime. On
-# macOS, libomp from Homebrew is used if available (or LIBOMP_HOME).
+# macOS, the package links the libomp that libfaiss links. If this is not
+# the libomp shipped with R, a warning is issued: Loading packages that use
+# R's libomp (e.g. data.table) together with RcppFAISS aborts R. Use
+# tools/build-faiss-macos.sh to build FAISS against R's libomp.
 
 : ${R_HOME=`R RHOME`}
 if test -z "${R_HOME}"; then
@@ -89,9 +93,10 @@ fi
 # 4.-6. prefixes
 if test -z "${FOUND}"; then
   PREFIXES=""
+  test -d "${HOME}/.local/faiss/include/faiss" && PREFIXES="${HOME}/.local/faiss"
   if command -v brew > /dev/null 2>&1; then
     BREW_FAISS=`brew --prefix faiss 2>/dev/null`
-    test -n "${BREW_FAISS}" && test -d "${BREW_FAISS}/include/faiss" && PREFIXES="${BREW_FAISS}"
+    test -n "${BREW_FAISS}" && test -d "${BREW_FAISS}/include/faiss" && PREFIXES="${PREFIXES} ${BREW_FAISS}"
   fi
   test -n "${CONDA_PREFIX}" && PREFIXES="${PREFIXES} ${CONDA_PREFIX}"
   PREFIXES="${PREFIXES} /usr/local /usr"
@@ -166,16 +171,37 @@ if test "${UNAME}" = "Darwin"; then
     OMP_DYLIB=`otool -L "${FAISS_DYLIB}" | awk '/libomp/ {print $1}' | head -n 1`
     echo "libomp linked by ${FAISS_DYLIB}: ${OMP_DYLIB}" >> config.log
     if test -n "${OMP_DYLIB}" && test -f "${OMP_DYLIB}"; then
-      OMP_INC="`dirname ${OMP_DYLIB}`/../include"
-      if test ! -f "${OMP_INC}/omp.h"; then
-        if test -z "${LIBOMP_HOME}" && command -v brew > /dev/null 2>&1; then
-          LIBOMP_HOME=`brew --prefix libomp 2>/dev/null`
-        fi
-        OMP_INC="${LIBOMP_HOME}/include"
+      # omp.h: installed with FAISS by tools/build-faiss-macos.sh, next to
+      # libomp, or from Homebrew's libomp
+      FAISS_INC=`echo "${FAISS_CPPFLAGS}" | tr ' ' '\n' | sed -n 's/^-I//p' | head -n 1`
+      if test -z "${LIBOMP_HOME}" && command -v brew > /dev/null 2>&1; then
+        LIBOMP_HOME=`brew --prefix libomp 2>/dev/null`
       fi
-      if test -f "${OMP_INC}/omp.h" && try_link "${OMP_TEST}" "-I${OMP_INC}" "${OMP_DYLIB}"; then
+      OMP_INC=""
+      for inc in "${FAISS_INC}/libomp" "`dirname ${OMP_DYLIB}`/../include" "${LIBOMP_HOME}/include"; do
+        if test -f "${inc}/omp.h"; then OMP_INC="${inc}"; break; fi
+      done
+      if test -n "${OMP_INC}" && try_link "${OMP_TEST}" "-I${OMP_INC}" "${OMP_DYLIB}"; then
         OMP_CPPFLAGS="-I${OMP_INC} -DRCPPFAISS_OPENMP"
         OMP_LIBS="${OMP_DYLIB}"
+      fi
+    fi
+    R_LIBOMP="${R_HOME}/lib/libomp.dylib"
+    if test -n "${OMP_DYLIB}" && test -f "${R_LIBOMP}"; then
+      R_LIBOMP_ID=`otool -D "${R_LIBOMP}" | tail -n 1`
+      if test "${OMP_DYLIB}" != "${R_LIBOMP_ID}"; then
+        cat >&2 <<EOM
+------------------------------------------------------------------------
+WARNING: libfaiss links an OpenMP runtime different from the one of R:
+  libfaiss: ${OMP_DYLIB}
+  R:        ${R_LIBOMP_ID}
+R aborts ("OMP: Error #15") when RcppFAISS and a package using the
+OpenMP runtime of R (e.g. data.table) are used in the same session.
+Build FAISS against the OpenMP runtime of R with
+  sh tools/build-faiss-macos.sh
+and install RcppFAISS with FAISS_HOME=~/.local/faiss.
+------------------------------------------------------------------------
+EOM
       fi
     fi
   fi

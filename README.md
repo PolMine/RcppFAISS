@@ -10,15 +10,29 @@ FAISS is not included in the package: RcppFAISS is compiled against an installat
 
 ## Installation
 
-Install FAISS first:
+Install FAISS first.
 
-- macOS: `brew install faiss`
-- conda: `conda install -c conda-forge libfaiss`
-- Linux: build from source, see <https://github.com/facebookresearch/faiss/blob/main/INSTALL.md>
+**macOS.** R for macOS ships its own OpenMP runtime (`libomp`), which packages such as data.table
+(and hence polmineR) use. FAISS from Homebrew links Homebrew's `libomp`, and R aborts with
+`OMP: Error #15` when two OpenMP runtimes are loaded in one session. Build FAISS against the
+OpenMP runtime of R (and Apple's Accelerate framework for BLAS) with the script included in the
+package (requires the Xcode command line tools and `brew install cmake`):
+
+```sh
+sh tools/build-faiss-macos.sh            # installs to ~/.local/faiss
+```
+
+`configure` finds FAISS in `~/.local/faiss` automatically, and warns if the FAISS it uses links an
+OpenMP runtime different from R's. Rebuild FAISS after upgrading R to a new minor version.
+
+**Linux.** Build FAISS from source (see
+<https://github.com/facebookresearch/faiss/blob/main/INSTALL.md>) or use conda
+(`conda install -c conda-forge libfaiss`). R packages and FAISS usually share the system's GNU
+OpenMP runtime (`libgomp`).
 
 The `configure` script looks for FAISS in this order: environment variables `FAISS_CPPFLAGS` and
 `FAISS_LIBS`, `FAISS_HOME` (installation prefix with `include/` and `lib/`), `pkg-config`,
-Homebrew, `CONDA_PREFIX`, `/usr/local`, `/usr`.
+`~/.local/faiss`, Homebrew, `CONDA_PREFIX`, `/usr/local`, `/usr`.
 
 ```r
 remotes::install_github("PolMine/RcppFAISS")
@@ -52,5 +66,6 @@ transferred by `Rcpp::compileAttributes()`). Indexes are external pointers of cl
 that are freed by the garbage collector; they do not survive saving an R session, use
 `faiss_write_index()` or `faiss_serialize_index()` instead.
 
-On macOS, the package links the OpenMP runtime that libfaiss uses (rather than the libomp shipped
-with R), since two OpenMP runtimes in one process abort it.
+On macOS, the package links the OpenMP runtime that libfaiss links (by full path, since R's library
+directory precedes others when linking). The test `tests/testthat/test-openmp.R` uses OpenMP of
+data.table and FAISS in one session and aborts if the runtimes differ.
